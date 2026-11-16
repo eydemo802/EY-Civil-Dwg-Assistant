@@ -641,7 +641,7 @@ function getScopeMasterRow(result, metadata) {
         result.fromRefLevel ?? "", result.toRefLevel ?? "",
         activityMapping.activity,
         activityMapping.subActivity,
-        result.referenceElement ?? "", result.gridLocation ?? "",
+        result.sourceText ?? "", result.gridLocation ?? "",
         result.toRefLevel ?? "", result.shape ?? "",
         getFormattedGrade(result), result.fromRefLevel ?? "",
         result.toRefLevel ?? "", 1, d.length, d.breadth, d.dia, d.height,
