@@ -627,6 +627,74 @@ function matchActivitySubactivity(result, metadata) {
     };
 }
 
+function getElementPartMarkDimension(result, aliases, normalizedNames) {
+    // Prefer the original/source dimension so the Element Part Mark keeps drawing units
+    // such as 12000 instead of the Scope Master converted value 12.000 m.
+    const entries = Object.entries(result.providedDimensions || {});
+    for (const alias of aliases) {
+        const found = entries.find(([key]) => normalizedName(key) === normalizedName(alias));
+        if (found) {
+            const item = found[1];
+            const raw = item && typeof item === "object" ? item.value : item;
+            const number = Number(raw);
+            if (Number.isFinite(number)) return number;
+        }
+    }
+
+    // Fallback: normalized dimensions are in metres, so convert to mm for the mark.
+    const normalized = getNormalizedDimension(result, normalizedNames);
+    if (normalized !== "") {
+        const number = Number(normalized);
+        if (Number.isFinite(number)) return number * 1000;
+    }
+
+    return "";
+}
+
+function formatElementPartMarkNumber(value) {
+    const number = Number(value);
+    if (!Number.isFinite(number)) return "";
+    return Number.isInteger(number)
+        ? String(number)
+        : String(Number(number.toFixed(3)));
+}
+
+function getElementPartMark(result) {
+    const referenceElement = String(result.referenceElement || "").trim();
+    const gridLocation = String(result.gridLocation || "").trim();
+
+    const length = getElementPartMarkDimension(
+        result,
+        ["length", "len", "l"],
+        ["length"]
+    );
+    const width = getElementPartMarkDimension(
+        result,
+        ["breadth", "width", "b"],
+        ["width"]
+    );
+    const dia = getElementPartMarkDimension(
+        result,
+        ["dia", "diameter"],
+        ["dia", "diameter"]
+    );
+
+    let dimensionText = "";
+
+    // Length x Width has first priority. Diameter is used only when both are not available.
+    if (length !== "" && width !== "") {
+        dimensionText = `(${formatElementPartMarkNumber(length)}X${formatElementPartMarkNumber(width)})`;
+    } else if (dia !== "") {
+        dimensionText = `(${formatElementPartMarkNumber(dia)})`;
+    }
+
+    return [
+        referenceElement,
+        dimensionText,
+        gridLocation ? `GRID ${gridLocation}` : ""
+    ].filter(Boolean).join(" ");
+}
+
 function getScopeMasterRow(result, metadata) {
     const d = getScopeDimensions(result);
     const activityMapping = matchActivitySubactivity(
@@ -641,7 +709,7 @@ function getScopeMasterRow(result, metadata) {
         result.fromRefLevel ?? "", result.toRefLevel ?? "",
         activityMapping.activity,
         activityMapping.subActivity,
-        result.sourceText ?? "", result.gridLocation ?? "",
+        getElementPartMark(result), result.gridLocation ?? "",
         result.toRefLevel ?? "", result.shape ?? "",
         getFormattedGrade(result), result.fromRefLevel ?? "",
         result.toRefLevel ?? "", 1, d.length, d.breadth, d.dia, d.height,
@@ -652,6 +720,76 @@ function getScopeMasterRow(result, metadata) {
         result.pdfFileName || metadata.approvedDrawingNumber,
         "", "", "", "", "", "", "", "", getAllDimensions(result)
     ];
+}
+
+function isPlinthBeamCuboid(result) {
+    const shape = String(result.shape || "").trim().toUpperCase();
+    if (shape !== "CUBOID") return false;
+
+    const elementText = [
+        result.referenceElement || "",
+        result.sourceText || ""
+    ].join(" ");
+
+    return (
+        /\bPLINTH\s+BEAM\b/i.test(elementText) ||
+        /\bPB(?:\s*[-_]?\s*\d+)?\b/i.test(elementText)
+    );
+}
+
+function getPlinthBeamAdditionalScopeRow(result, metadata) {
+    if (!isPlinthBeamCuboid(result)) return null;
+
+    const d = getScopeDimensions(result);
+    const originalLength = Number(d.length);
+    const originalBreadth = Number(d.breadth);
+
+    if (!Number.isFinite(originalLength) || !Number.isFinite(originalBreadth)) {
+        console.warn(
+            `PB additional row skipped because Length/Breadth is missing: ${
+                result.referenceElement || result.sourceText || ""
+            }`
+        );
+        return null;
+    }
+
+    // Scope Master dimensions are in metres.
+    // New PB row: same length, original breadth + 150 mm, fixed height/depth 75 mm.
+    const additionalLength = originalLength;
+    const additionalBreadth = originalBreadth + 0.150;
+    const additionalHeight = 0.075;
+    const additionalVolume = additionalLength * additionalBreadth * additionalHeight;
+
+    // Copy the normal row so all existing mappings remain unchanged.
+    const row = getScopeMasterRow(result, metadata);
+
+    // Freeze concrete grade for the additional 75 mm PB PCC row only.
+    // Scope Master zero-based index 11 corresponds to Grade.
+    row[11] = "M-7.5 PCC";
+
+    // Zero-based indexes corresponding to the existing Scope Master structure.
+    row[15] = additionalLength;
+    row[16] = additionalBreadth;
+    row[17] = "";
+    row[18] = additionalHeight;
+    row[19] = "";
+
+    if (result.isDeduction) {
+        row[20] = 0;
+        row[21] = Math.abs(additionalVolume);
+        row[22] = -Math.abs(additionalVolume);
+    } else {
+        row[20] = additionalVolume;
+        row[21] = 0;
+        row[22] = additionalVolume;
+    }
+
+    row[35] =
+        `(length=${additionalLength.toFixed(3)}, ` +
+        `width=${additionalBreadth.toFixed(3)}, ` +
+        `height=${additionalHeight.toFixed(3)})`;
+
+    return row;
 }
 
 function formatScopeMasterSheet(sheet) {
@@ -1013,11 +1151,23 @@ async function generateWorkbook(
     const scopeMasterSheet = workbook.addWorksheet("Scope Master Upload");
     scopeMasterSheet.addRow(SCOPE_MASTER_HEADERS);
     successful.forEach(result => {
+        // Original Scope Master row - existing behaviour unchanged.
         const row = scopeMasterSheet.addRow(getScopeMasterRow(result, metadata));
         row.height = 22;
         row.alignment = { vertical: "middle", wrapText: true };
         if (result.isDeduction) {
             row.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFFDE9E7" } };
+        }
+
+        // Additional row only for Cuboid PB / Plinth Beam elements.
+        const additionalPbRow = getPlinthBeamAdditionalScopeRow(result, metadata);
+        if (additionalPbRow) {
+            const pbRow = scopeMasterSheet.addRow(additionalPbRow);
+            pbRow.height = 22;
+            pbRow.alignment = { vertical: "middle", wrapText: true };
+            if (result.isDeduction) {
+                pbRow.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFFDE9E7" } };
+            }
         }
     });
     formatScopeMasterSheet(scopeMasterSheet);

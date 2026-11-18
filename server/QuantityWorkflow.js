@@ -74,6 +74,32 @@ function getAnnotationPageNumber(
     );
 }
 
+function extractManualGridFromAnnotation(sourceText) {
+    const text = String(sourceText || "").trim();
+    if (!text) return "";
+
+    /*
+     * Manual grid override must be at the END of the annotation.
+     * Supported examples:
+     *   ... - M30 - A 1
+     *   ... - M30-A 1
+     *   ... - M30 - A/1
+     *   ... - M30 - A-1
+     *   ... - M30 – AB 12
+     *
+     * A hyphen/en-dash/em-dash before the grid is mandatory so ordinary
+     * annotation text is not accidentally treated as a manual grid.
+     */
+    const match = text.match(
+        /(?:-|–|—)\s*([A-Za-z]{1,4})\s*(?:\/|-|\s)\s*(\d{1,4})\s*$/
+    );
+
+    if (!match) return "";
+
+    // Standardize manual output to "A 1", "AB 12", etc.
+    return `${match[1]} ${match[2]}`;
+}
+
 function findAnnotationInfo(
     annotations,
     sourceText
@@ -499,13 +525,27 @@ const memberResult =
             // ASSIGN GRID LOCATION
             //-----------------------------------
 
+            const manualGridLocation =
+                extractManualGridFromAnnotation(
+                    result.sourceText
+                );
+
+            console.log("ANNOTATION SOURCE TEXT:", JSON.stringify(result.sourceText));
+            console.log("MANUAL GRID DETECTED:", manualGridLocation || "none");
+
             result.gridLocation =
-    pageGridModel
-        ? locateGrid(
-            elementAnchor,
-            pageGridModel
-        )
-        : "";
+                manualGridLocation ||
+                (pageGridModel
+                    ? locateGrid(
+                        elementAnchor,
+                        pageGridModel
+                    )
+                    : "");
+
+            if (manualGridLocation) {
+                result.gridAnchorSource =
+                    "manual-annotation-grid";
+            }
 
 //-----------------------------------
 // GEOMETRY DATA
@@ -535,8 +575,10 @@ result.memberEnd =
 result.memberLength =
     memberResult.length || 0;
 
-            result.gridAnchorSource =
-                elementAnchor.anchorSource;
+            if (!manualGridLocation) {
+                result.gridAnchorSource =
+                    elementAnchor.anchorSource;
+            }
 
             result.elementMatch =
                 elementAnchor
@@ -753,16 +795,29 @@ console.log(
                     );
             }
 
+            const manualGridLocation =
+                extractManualGridFromAnnotation(
+                    item.sourceText
+                );
+
             item.gridLocation =
-                pageGridModel
+                manualGridLocation ||
+                (pageGridModel
                     ? locateGrid(
                         reviewAnchor,
-                        pageGridModel)
-                        
-                        : "";
+                        pageGridModel
+                    )
+                    : "");
 
-item.gridAnchorSource =
-    reviewAnchor.anchorSource;
+            if (manualGridLocation) {
+                item.gridAnchorSource =
+                    "manual-annotation-grid";
+            }
+
+if (!manualGridLocation) {
+    item.gridAnchorSource =
+        reviewAnchor.anchorSource;
+}
 
 item.elementMatch =
     reviewAnchor
