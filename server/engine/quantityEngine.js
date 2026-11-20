@@ -54,6 +54,16 @@ function applySign(
         : numericValue;
 }
 
+function multiplyQuantityValue(value, count) {
+    if (value === null || value === undefined || value === "") {
+        return value;
+    }
+    const numericValue = Number(value);
+    return Number.isFinite(numericValue)
+        ? numericValue * count
+        : value;
+}
+
 function calculateQuantity(annotationText) {
     //-----------------------------------
     // STEP 1 - PARSE ANNOTATION
@@ -182,43 +192,60 @@ function calculateQuantity(annotationText) {
         area = -Math.abs(area);
     }
 
+    const count = Number.isInteger(annotation.count) && annotation.count > 0
+        ? annotation.count
+        : 1;
+    volume = multiplyQuantityValue(volume, count);
+    area = multiplyQuantityValue(area, count);
     const signedFaceAreas = {
         side:
             applySign(
-                shutteringResult
-                    .faceAreas.side,
+                multiplyQuantityValue(
+                    shutteringResult.faceAreas.side,
+                    count
+                ),
                 annotation.isDeduction
             ),
         top:
             applySign(
-                shutteringResult
-                    .faceAreas.top,
+                multiplyQuantityValue(
+                    shutteringResult.faceAreas.top,
+                    count
+                ),
                 annotation.isDeduction
             ),
         bottom:
             applySign(
-                shutteringResult
-                    .faceAreas.bottom,
+                multiplyQuantityValue(
+                    shutteringResult.faceAreas.bottom,
+                    count
+                ),
                 annotation.isDeduction
             ),
         outerSide:
             applySign(
-                shutteringResult
-                    .faceAreas.outerSide,
+                multiplyQuantityValue(
+                    shutteringResult.faceAreas.outerSide,
+                    count
+                ),
                 annotation.isDeduction
             ),
         innerSide:
             applySign(
-                shutteringResult
-                    .faceAreas.innerSide,
+                multiplyQuantityValue(
+                    shutteringResult.faceAreas.innerSide,
+                    count
+                ),
                 annotation.isDeduction
             )
     };
 
     const shutteringArea =
         applySign(
-            shutteringResult
-                .shutteringArea,
+            multiplyQuantityValue(
+                shutteringResult.shutteringArea,
+                count
+            ),
             annotation.isDeduction
         );
 
@@ -253,6 +280,7 @@ function calculateQuantity(annotationText) {
 
         referenceElement:
             annotation.elementType,
+        count,
 
         //-----------------------------------
         // CONCRETE GRADE

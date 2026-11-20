@@ -659,9 +659,63 @@ function formatElementPartMarkNumber(value) {
         : String(Number(number.toFixed(3)));
 }
 
-function getElementPartMark(result) {
+function getExplicitAnnotationOverrides(sourceText) {
+    const text = String(sourceText || "")
+        .replace(/[–—−]/g, "-")
+        .replace(/×/g, "x")
+        .replace(/\s+/g, " ")
+        .trim();
+
+    let gridLocation = "";
+    let rl = null;
+
+    const rlMatch = text.match(/\s-\s*(-?\d+(?:\.\d+)?)\s*$/);
+    if (rlMatch) {
+        const parsedRl = Number(rlMatch[1]);
+        if (Number.isFinite(parsedRl)) rl = parsedRl;
+    }
+
+    const rangeMatches = [
+        ...text.matchAll(
+            /(?:^|\s-\s)([A-Za-z]{1,4})\s*\/\s*(\d{1,4})\s*to\s*(\d{1,4})(?=\s-\s|$)/gi
+        )
+    ];
+    if (rangeMatches.length) {
+        const match = rangeMatches[rangeMatches.length - 1];
+        gridLocation = `${match[1]}/${match[2]}to${match[3]}`;
+    }
+
+    if (!gridLocation) {
+        const singleMatches = [
+            ...text.matchAll(
+                /(?:^|\s-\s)([A-Za-z]{1,4})\s*(\/|-|\s)\s*(\d{1,4})(?=\s-\s|$)/gi
+            )
+        ];
+        if (singleMatches.length) {
+            const match = singleMatches[singleMatches.length - 1];
+            gridLocation = match[2] === " "
+                ? `${match[1]} ${match[3]}`
+                : `${match[1]}${match[2]}${match[3]}`;
+        }
+    }
+
+    return { gridLocation, rl };
+}
+
+function getScopeMasterOverrides(result) {
+    const explicit = getExplicitAnnotationOverrides(result.sourceText);
+    return {
+        gridLocation: explicit.gridLocation || String(result.gridLocation || "").trim(),
+        fromRefLevel: Number.isFinite(explicit.rl) ? explicit.rl : result.fromRefLevel,
+        toRefLevel: Number.isFinite(explicit.rl) ? explicit.rl : result.toRefLevel
+    };
+}
+
+function getElementPartMark(result, gridOverride = null) {
     const referenceElement = String(result.referenceElement || "").trim();
-    const gridLocation = String(result.gridLocation || "").trim();
+    const gridLocation = gridOverride !== null
+        ? String(gridOverride || "").trim()
+        : String(result.gridLocation || "").trim();
 
     const length = getElementPartMarkDimension(
         result,
@@ -697,6 +751,7 @@ function getElementPartMark(result) {
 
 function getScopeMasterRow(result, metadata) {
     const d = getScopeDimensions(result);
+    const overrides = getScopeMasterOverrides(result);
     const activityMapping = matchActivitySubactivity(
         result,
         metadata
@@ -704,15 +759,30 @@ function getScopeMasterRow(result, metadata) {
     const volume = Number(result.volume || 0);
     const shuttering = Number(result.shutteringArea || 0);
     const deduction = Boolean(result.isDeduction);
+
+    const overrideTopLevel = Number(overrides.toRefLevel ?? overrides.fromRefLevel);
+    const workflowTopLevel = Number(result.topLevel);
+    const topLevel = Number.isFinite(workflowTopLevel)
+        ? workflowTopLevel
+        : (Number.isFinite(overrideTopLevel) ? overrideTopLevel : "");
+    const workflowBottomLevel = Number(result.bottomLevel);
+    const height = Number(d.height);
+    const bottomLevel = Number.isFinite(workflowBottomLevel)
+        ? workflowBottomLevel
+        : (Number.isFinite(Number(topLevel)) && Number.isFinite(height)
+            ? Number(topLevel) - height
+            : topLevel);
+
     return [
         metadata.project, metadata.building, "Civil",
-        result.fromRefLevel ?? "", result.toRefLevel ?? "",
+        overrides.fromRefLevel ?? "", overrides.toRefLevel ?? "",
         activityMapping.activity,
         activityMapping.subActivity,
-        getElementPartMark(result), result.gridLocation ?? "",
-        result.toRefLevel ?? "", result.shape ?? "",
-        getFormattedGrade(result), result.fromRefLevel ?? "",
-        result.toRefLevel ?? "", 1, d.length, d.breadth, d.dia, d.height,
+        getElementPartMark(result, overrides.gridLocation), overrides.gridLocation,
+        topLevel, result.shape ?? "",
+        getFormattedGrade(result), bottomLevel,
+        topLevel, Number(result.count) > 0 ? Number(result.count) : 1,
+        d.length, d.breadth, d.dia, d.height,
         d.areaSection, deduction ? 0 : Math.max(volume, 0),
         deduction ? Math.abs(volume) : 0, volume,
         deduction ? 0 : Math.max(shuttering, 0),
@@ -758,7 +828,8 @@ function getPlinthBeamAdditionalScopeRow(result, metadata) {
     const additionalLength = originalLength;
     const additionalBreadth = originalBreadth + 0.150;
     const additionalHeight = 0.075;
-    const additionalVolume = additionalLength * additionalBreadth * additionalHeight;
+    const count = Number(result.count) > 0 ? Number(result.count) : 1;
+    const additionalVolume = additionalLength * additionalBreadth * additionalHeight * count;
 
     // Copy the normal row so all existing mappings remain unchanged.
     const row = getScopeMasterRow(result, metadata);
@@ -772,6 +843,11 @@ function getPlinthBeamAdditionalScopeRow(result, metadata) {
     row[16] = additionalBreadth;
     row[17] = "";
     row[18] = additionalHeight;
+    // PB additional PCC row uses the same top level but its own fixed 75 mm depth.
+    const pbTopLevel = Number(row[13]);
+    if (Number.isFinite(pbTopLevel)) {
+        row[12] = pbTopLevel - additionalHeight;
+    }
     row[19] = "";
 
     if (result.isDeduction) {
@@ -1366,7 +1442,8 @@ async function generateWorkbook(
     rawSheet.getColumn(1).width = 22;
     rawSheet.getColumn(2).width = 32;
     rawSheet.getColumn(3).width = 24;
-    rawSheet.getColumn(4).width = 95;
+    rawSheet.getColumn(4).width = 28;
+      rawSheet.getColumn(5).width = 95;
 
     //--------------------------------------------------
     // OUTPUT

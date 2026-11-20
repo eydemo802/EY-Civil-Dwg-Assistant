@@ -74,30 +74,54 @@ function getAnnotationPageNumber(
     );
 }
 
-function extractManualGridFromAnnotation(sourceText) {
-    const text = String(sourceText || "").trim();
-    if (!text) return "";
+function extractAnnotationOverrides(sourceText) {
+    const text = String(sourceText || "")
+        .replace(/[–—−]/g, "-")
+        .replace(/×/g, "x")
+        .trim();
 
-    /*
-     * Manual grid override must be at the END of the annotation.
-     * Supported examples:
-     *   ... - M30 - A 1
-     *   ... - M30-A 1
-     *   ... - M30 - A/1
-     *   ... - M30 - A-1
-     *   ... - M30 – AB 12
-     *
-     * A hyphen/en-dash/em-dash before the grid is mandatory so ordinary
-     * annotation text is not accidentally treated as a manual grid.
-     */
-    const match = text.match(
-        /(?:-|–|—)\s*([A-Za-z]{1,4})\s*(?:\/|-|\s)\s*(\d{1,4})\s*$/
+    if (!text) {
+        return { gridLocation: "", rl: null };
+    }
+
+    // Final numeric annotation segment is the explicit RL / Ref RL.
+    // Examples: "- 9", "- 9.00", "- -1.250".
+    const rlMatch = text.match(/(?:^|-)\s*(-?\d+(?:\.\d+)?)\s*$/);
+    const rl = rlMatch ? Number(rlMatch[1]) : null;
+
+    // Explicit grid may appear immediately before the final RL segment.
+    const rangeMatch = text.match(
+        /(?:^|-)\s*([A-Za-z]{1,4})\s*\/\s*(\d{1,4})\s*to\s*(\d{1,4})(?=\s*(?:-|$))/i
     );
 
-    if (!match) return "";
+    if (rangeMatch) {
+        return {
+            gridLocation: `${rangeMatch[1]}/${rangeMatch[2]}to${rangeMatch[3]}`,
+            rl
+        };
+    }
 
-    // Standardize manual output to "A 1", "AB 12", etc.
-    return `${match[1]} ${match[2]}`;
+    const singleMatches = [
+        ...text.matchAll(
+            /(?:^|-)\s*([A-Za-z]{1,4})\s*(\/|-|\s)\s*(\d{1,4})(?=\s*(?:-|$))/gi
+        )
+    ];
+
+    if (!singleMatches.length) {
+        return { gridLocation: "", rl };
+    }
+
+    const match = singleMatches[singleMatches.length - 1];
+    const separator = match[2];
+    const gridLocation = separator === "/" || separator === "-"
+        ? `${match[1]}${separator}${match[3]}`
+        : `${match[1]} ${match[3]}`;
+
+    return { gridLocation, rl };
+}
+
+function extractManualGridFromAnnotation(sourceText) {
+    return extractAnnotationOverrides(sourceText).gridLocation;
 }
 
 function findAnnotationInfo(
@@ -235,10 +259,11 @@ function getReferenceAllocationKey(
     ].join("|");
 }
 
-async function runQuantityWorkflow(
+async function processSinglePdf(
     filePath,
     originalName,
-    uploadMetadata = {}
+    uploadMetadata = {},
+    generateExcel = true
 ) {
 
     //-----------------------------------
@@ -525,10 +550,33 @@ const memberResult =
             // ASSIGN GRID LOCATION
             //-----------------------------------
 
-            const manualGridLocation =
-                extractManualGridFromAnnotation(
+            const annotationOverrides =
+                extractAnnotationOverrides(
                     result.sourceText
                 );
+            const manualGridLocation =
+                annotationOverrides.gridLocation;
+
+            // Explicit annotation RL overrides geometry/reference-band levels.
+            // The same explicit RL is written to both RL and Ref RL columns.
+            if (Number.isFinite(annotationOverrides.rl)) {
+                result.fromRefLevel = annotationOverrides.rl;
+                result.toRefLevel = annotationOverrides.rl;
+                result.referenceLevelMatchType = "manual-annotation-rl";
+                result.referenceLevelConfidence = 1;
+            }
+
+            // Final vertical levels used by Scope Master Upload.
+            // RL / Ref RL is the element top level; bottom level is top minus height.
+            const resolvedTopLevel = Number(result.toRefLevel ?? result.fromRefLevel);
+            const resolvedVerticalSpan = getExpectedVerticalSpan(result);
+            result.topLevel = Number.isFinite(resolvedTopLevel)
+                ? resolvedTopLevel
+                : null;
+            result.bottomLevel = Number.isFinite(resolvedTopLevel) &&
+                Number.isFinite(resolvedVerticalSpan)
+                ? resolvedTopLevel - resolvedVerticalSpan
+                : result.topLevel;
 
             console.log("ANNOTATION SOURCE TEXT:", JSON.stringify(result.sourceText));
             console.log("MANUAL GRID DETECTED:", manualGridLocation || "none");
@@ -795,10 +843,19 @@ console.log(
                     );
             }
 
-            const manualGridLocation =
-                extractManualGridFromAnnotation(
+            const annotationOverrides =
+                extractAnnotationOverrides(
                     item.sourceText
                 );
+            const manualGridLocation =
+                annotationOverrides.gridLocation;
+
+            if (Number.isFinite(annotationOverrides.rl)) {
+                item.fromRefLevel = annotationOverrides.rl;
+                item.toRefLevel = annotationOverrides.rl;
+                item.referenceLevelMatchType = "manual-annotation-rl";
+                item.referenceLevelConfidence = 1;
+            }
 
             item.gridLocation =
                 manualGridLocation ||
@@ -830,8 +887,8 @@ item.elementMatch =
     // STEP 8 - GENERATE EXCEL
     //-----------------------------------
 
-    const excelFile =
-        await generateWorkbook(
+    const excelFile = generateExcel
+        ? await generateWorkbook(
             batchResult,
             annotations,
             {
@@ -839,7 +896,8 @@ item.elementMatch =
                 approvedDrawingNumber: originalName,
                 originalFileName: originalName
             }
-        );
+        )
+        : null;
 
     //-----------------------------------
     // STEP 9 - RETURN EVERYTHING
@@ -874,10 +932,96 @@ item.elementMatch =
 
         excelFile,
 
+        annotations,
+
         batchResult
     };
 }
 
+async function runQuantityWorkflow(
+    filePaths,
+    originalNames,
+    uploadMetadata = {}
+) {
+    const paths = Array.isArray(filePaths) ? filePaths : [filePaths];
+    const names = Array.isArray(originalNames) ? originalNames : [originalNames];
+
+    if (!paths.length || paths.some(filePath => !filePath)) {
+        throw new Error("At least one valid PDF file is required.");
+    }
+
+    const combinedBatchResult = {
+        successfulCalculations: [],
+        reviewItems: [],
+        summary: {}
+    };
+    const combinedAnnotations = [];
+    const processedFiles = [];
+    let totalPages = 0;
+
+    for (let index = 0; index < paths.length; index += 1) {
+        const originalName = names[index] || `drawing-${index + 1}.pdf`;
+        const singleResult = await processSinglePdf(
+            paths[index],
+            originalName,
+            uploadMetadata,
+            false
+        );
+
+        combinedBatchResult.successfulCalculations.push(
+            ...(singleResult.batchResult.successfulCalculations || [])
+        );
+        combinedBatchResult.reviewItems.push(
+            ...(singleResult.batchResult.reviewItems || [])
+        );
+        combinedAnnotations.push(
+            ...(singleResult.annotations || []).map(annotation => ({
+                ...(typeof annotation === "object" ? annotation : { text: annotation }),
+                pdfFileName: originalName
+            }))
+        );
+        totalPages += Number(singleResult.pageCount || 0);
+        processedFiles.push(originalName);
+    }
+
+    const successful = combinedBatchResult.successfulCalculations;
+    const review = combinedBatchResult.reviewItems;
+    combinedBatchResult.summary = {
+        totalAnnotations: combinedAnnotations.length,
+        successfulCount: successful.length,
+        reviewCount: review.length,
+        totalVolume: successful.reduce((sum, item) => sum + Number(item.volume || 0), 0),
+        totalArea: successful.reduce((sum, item) => sum + Number(item.area || 0), 0),
+        totalShutteringArea: successful.reduce((sum, item) => sum + Number(item.shutteringArea || 0), 0),
+        shutteringCalculatedCount: successful.filter(item => item.shutteringStatus === "Calculated").length,
+        shutteringReviewCount: successful.filter(item => item.shutteringStatus === "Review Required").length
+    };
+
+    const excelFile = await generateWorkbook(
+        combinedBatchResult,
+        combinedAnnotations,
+        {
+            ...uploadMetadata,
+            approvedDrawingNumber: processedFiles.join(", "),
+            originalFileName: processedFiles.join(", ")
+        }
+    );
+
+    return {
+        pdfFileName: processedFiles.length === 1 ? processedFiles[0] : `${processedFiles.length} PDFs`,
+        pdfFileNames: processedFiles,
+        processedFileCount: processedFiles.length,
+        project: uploadMetadata.project || "",
+        building: uploadMetadata.building || "",
+        buildingShortName: uploadMetadata.buildingShortName || "",
+        pageCount: totalPages,
+        annotationCount: combinedAnnotations.length,
+        excelFile,
+        batchResult: combinedBatchResult
+    };
+}
+
 module.exports = {
-    runQuantityWorkflow
+    runQuantityWorkflow,
+    processSinglePdf
 };

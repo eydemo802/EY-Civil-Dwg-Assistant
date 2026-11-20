@@ -84,7 +84,8 @@ const storage =
 
 const upload =
     multer({
-        storage
+        storage,
+        limits: { files: 20 }
     });
 
 //--------------------------------------------------
@@ -113,7 +114,7 @@ app.get(
 
 app.post(
     "/upload",
-    upload.single("pdf"),
+    upload.array("pdfs", 20),
     async function (
         req,
         res
@@ -121,7 +122,7 @@ app.post(
 
         try {
 
-            if (!req.file) {
+            if (!req.files || !req.files.length) {
 
                 return res
                     .status(400)
@@ -130,7 +131,7 @@ app.post(
                         success: false,
 
                         message:
-                            "No PDF file was provided."
+                            "No PDF files were provided."
                     });
             }
 
@@ -143,7 +144,7 @@ app.post(
             );
 
             console.log(
-                req.file.originalname
+                req.files.map(file => file.originalname).join(", ")
             );
 
             console.log(
@@ -176,8 +177,8 @@ app.post(
 
             const result =
                 await runQuantityWorkflow(
-                    req.file.path,
-                    req.file.originalname,
+                    req.files.map(file => file.path),
+                    req.files.map(file => file.originalname),
                     uploadMetadata
                 );
 
@@ -195,6 +196,12 @@ app.post(
 
                 pdfFileName:
                     result.pdfFileName,
+
+                pdfFileNames:
+                    result.pdfFileNames,
+
+                processedFileCount:
+                    result.processedFileCount,
 
                 project:
                     result.project,

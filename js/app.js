@@ -126,7 +126,7 @@
             "historyBody"
         );
 
-    let selectedFile = null;
+    let selectedFiles = [];
 
     //==================================================
     // UI HELPERS
@@ -300,45 +300,36 @@
         );
     }
 
-    function handleFile(file) {
+    function handleFiles(files) {
 
         hideResults();
 
-        if (!isPdfFile(file)) {
+        const incomingFiles = Array.from(files || []);
+        const pdfFiles = incomingFiles.filter(isPdfFile);
 
-            selectedFile =
-                null;
-
-            if (fileInput) {
-                fileInput.value = "";
-            }
-
-            if (fileLabel) {
-
-                fileLabel.textContent =
-                    "Please select a PDF file.";
-            }
-
-            setStatus(
-                "Only PDF files are accepted.",
-                "error"
-            );
-
+        if (!pdfFiles.length || pdfFiles.length !== incomingFiles.length) {
+            selectedFiles = [];
+            if (fileInput) fileInput.value = "";
+            if (fileLabel) fileLabel.textContent = "Please select PDF files only.";
+            setStatus("Only PDF files are accepted.", "error");
             return;
         }
 
-        selectedFile =
-            file;
-
-        if (fileLabel) {
-
-            fileLabel.textContent =
-                file.name;
+        if (pdfFiles.length > 20) {
+            selectedFiles = [];
+            if (fileInput) fileInput.value = "";
+            if (fileLabel) fileLabel.textContent = "Maximum 20 PDFs per batch.";
+            setStatus("Please select no more than 20 PDF files.", "error");
+            return;
         }
 
-        setStatus(
-            `Ready to process ${file.name}.`
-        );
+        selectedFiles = pdfFiles;
+
+        if (fileLabel) {
+            fileLabel.textContent = `${selectedFiles.length} PDF${selectedFiles.length === 1 ? "" : "s"} selected: ${selectedFiles.map(file => file.name).join(", ")}`;
+        }
+
+        setStatus(`Ready to process ${selectedFiles.length} PDF${selectedFiles.length === 1 ? "" : "s"}.`);
     }
 
     //==================================================
@@ -409,9 +400,7 @@
                     files.length > 0
                 ) {
 
-                    handleFile(
-                        files[0]
-                    );
+                    handleFiles(files);
                 }
             }
         );
@@ -451,13 +440,9 @@
             "change",
             function (event) {
 
-                const file =
-                    event.target.files &&
-                    event.target.files[0];
-
-                if (file) {
-
-                    handleFile(file);
+                const files = event.target.files;
+                if (files && files.length) {
+                    handleFiles(files);
                 }
             }
         );
@@ -469,10 +454,10 @@
             "click",
             async function () {
 
-                if (!selectedFile) {
+                if (!selectedFiles.length) {
 
                     setStatus(
-                        "Please select a PDF file first.",
+                        "Please select one or more PDF files first.",
                         "error"
                     );
 
@@ -482,10 +467,9 @@
                 const formData =
                     new FormData();
 
-                formData.append(
-                    "pdf",
-                    selectedFile
-                );
+                selectedFiles.forEach(file => {
+                    formData.append("pdfs", file);
+                });
 
                 //--------------------------------------
                 // DRAWING CLASSIFICATION METADATA
@@ -569,7 +553,7 @@
 
                 setUploadButtonState(true);
                 setStatus(
-                    "Processing PDF...",
+                    `Processing ${selectedFiles.length} PDF${selectedFiles.length === 1 ? "" : "s"}...`,
                     "processing"
                 );
 
@@ -605,7 +589,7 @@
 
                     setStatus(
                         error.message ||
-                        "Unable to process the PDF.",
+                        "Unable to process the PDF batch.",
                         "error"
                     );
 

@@ -44,6 +44,26 @@ function extractConcreteGrade(value) {
     };
 }
 
+function parseElementCount(value) {
+    const rawElementType = cleanText(value);
+    const match = rawElementType.match(/^(\d+)\s*x\s*(.+)$/i);
+
+    if (!match) {
+        return {
+            count: 1,
+            elementType: rawElementType || null
+        };
+    }
+
+    const parsedCount = Number(match[1]);
+    const elementType = cleanText(match[2]);
+
+    return {
+        count: Number.isInteger(parsedCount) && parsedCount > 0 ? parsedCount : 1,
+        elementType: elementType || rawElementType || null
+    };
+}
+
 function parseAnnotation(annotationText) {
     const sourceText = cleanText(annotationText);
     const gradeDetails = extractConcreteGrade(sourceText);
@@ -59,6 +79,8 @@ function parseAnnotation(annotationText) {
         .map(cleanText)
         .filter(Boolean);
 
+    const elementDetails = parseElementCount(parts[1]);
+
     return {
         sourceText,
         cleanedText,
@@ -69,7 +91,8 @@ function parseAnnotation(annotationText) {
         isDeduction,
         entryType: isDeduction ? "Deduction" : "Addition",
         shapeText: parts[0] || null,
-        elementType: parts[1] || null,
+        elementType: elementDetails.elementType,
+        count: elementDetails.count,
         dimensionText: parts.slice(2).join(" - ") || null,
         isValid: parts.length >= 3
     };
@@ -79,5 +102,6 @@ module.exports = {
     parseAnnotation,
     extractConcreteGrade,
     getConcreteCategory,
-    cleanText
+    cleanText,
+    parseElementCount
 };
