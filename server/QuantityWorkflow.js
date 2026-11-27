@@ -84,40 +84,54 @@ function extractAnnotationOverrides(sourceText) {
         return { gridLocation: "", rl: null };
     }
 
-    // Final numeric annotation segment is the explicit RL / Ref RL.
-    // Examples: "- 9", "- 9.00", "- -1.250".
-    const rlMatch = text.match(/(?:^|-)\s*(-?\d+(?:\.\d+)?)\s*$/);
-    const rl = rlMatch ? Number(rlMatch[1]) : null;
-
-    // Explicit grid may appear immediately before the final RL segment.
-    const rangeMatch = text.match(
-        /(?:^|-)\s*([A-Za-z]{1,4})\s*\/\s*(\d{1,4})\s*to\s*(\d{1,4})(?=\s*(?:-|$))/i
+    /*
+     * Structured annotation suffix:
+     *   ... - M30 - [GRID] - [RL]
+     *
+     * The segment immediately after Grade is treated as the explicit Grid,
+     * whatever its text is (for example A 1, C4, N/A, BETWEEN A AND B).
+     * The following numeric segment is treated as the explicit RL.
+     * If the suffix is absent, existing coordinate/reference logic remains the fallback.
+     */
+    const gradeMatch = text.match(
+        /(?:^|\s-\s|\s)M\s*\d+(?:\.\d+)?(?=\s|$)/i
     );
 
-    if (rangeMatch) {
+    if (!gradeMatch) {
+        return { gridLocation: "", rl: null };
+    }
+
+    const afterGrade = text.slice(
+        gradeMatch.index + gradeMatch[0].length
+    );
+
+    // Grade - Grid - RL. The Grid is any non-empty text between delimiters.
+    const gridAndRlMatch = afterGrade.match(
+        /^\s*-\s*(.*?)\s*-\s*(-?\d+(?:\.\d+)?)(?=\s|$)/
+    );
+
+    if (gridAndRlMatch) {
+        const gridLocation = String(gridAndRlMatch[1] || "").trim();
+        const rl = Number(gridAndRlMatch[2]);
         return {
-            gridLocation: `${rangeMatch[1]}/${rangeMatch[2]}to${rangeMatch[3]}`,
-            rl
+            gridLocation,
+            rl: Number.isFinite(rl) ? rl : null
         };
     }
 
-    const singleMatches = [
-        ...text.matchAll(
-            /(?:^|-)\s*([A-Za-z]{1,4})\s*(\/|-|\s)\s*(\d{1,4})(?=\s*(?:-|$))/gi
-        )
-    ];
+    // Grade - Grid, with no explicit RL. Preserve any intentional Grid value.
+    const gridOnlyMatch = afterGrade.match(
+        /^\s*-\s*(.+?)\s*$/
+    );
 
-    if (!singleMatches.length) {
-        return { gridLocation: "", rl };
+    if (gridOnlyMatch) {
+        return {
+            gridLocation: String(gridOnlyMatch[1] || "").trim(),
+            rl: null
+        };
     }
 
-    const match = singleMatches[singleMatches.length - 1];
-    const separator = match[2];
-    const gridLocation = separator === "/" || separator === "-"
-        ? `${match[1]}${separator}${match[3]}`
-        : `${match[1]} ${match[3]}`;
-
-    return { gridLocation, rl };
+    return { gridLocation: "", rl: null };
 }
 
 function extractManualGridFromAnnotation(sourceText) {

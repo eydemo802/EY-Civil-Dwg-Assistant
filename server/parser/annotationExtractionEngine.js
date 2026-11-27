@@ -1226,20 +1226,62 @@ function assignReferenceLevelBand({
 
 function trimAnnotationAtGrade(value) {
     const text = cleanText(value);
-    const match = text.match(
-        /(?:\s*-\s*|\s+)m\s*(\d+(?:\.\d+)?)(?=\s|$|\(|\[)/i
+
+    /*
+     * Preserve the supported positional suffix after the concrete grade:
+     *
+     *   ... - M30 - [GRID] - [RL]
+     *
+     * The Grid segment is intentionally dynamic and may be A 1, C4, N/A,
+     * BETWEEN A AND B, or another user-entered value. The following numeric
+     * segment is retained as RL. If no structured suffix exists, the previous
+     * safe behavior remains: trim at Grade to prevent unrelated PDF text bleed.
+     */
+    const gradeMatch = text.match(
+        /(?:\s*-\s*|\s+)M\s*(\d+(?:\.\d+)?)(?=\s|$|\(|\[)/i
     );
 
-    if (!match) {
-        return text;
+    if (!gradeMatch) return text;
+
+    const gradeEnd = gradeMatch.index + gradeMatch[0].length;
+    const annotationThroughGrade = cleanText(text.slice(0, gradeEnd));
+    const afterGrade = text.slice(gradeEnd);
+
+    if (!cleanText(afterGrade)) return annotationThroughGrade;
+
+    // Preserve exactly: Grade - Grid - numeric RL.
+    const gridAndRlMatch = afterGrade.match(
+        /^\s*-\s*(.*?)\s*-\s*(-?\d+(?:\.\d+)?)(?=\s|$)/
+    );
+
+    if (gridAndRlMatch) {
+        const grid = cleanText(gridAndRlMatch[1]);
+        const rl = cleanText(gridAndRlMatch[2]);
+
+        if (grid && rl) {
+            return cleanText(
+                `${annotationThroughGrade} - ${grid} - ${rl}`
+            );
+        }
     }
 
-    return cleanText(
-        text.slice(
-            0,
-            match.index + match[0].length
-        )
+    /*
+     * Preserve one explicit Grid segment when it is the only content after
+     * Grade and no further drawing text follows. Otherwise retain the original
+     * trim-at-grade safeguard.
+     */
+    const gridOnlyMatch = cleanText(afterGrade).match(
+        /^-\s*([^\-]+?)\s*$/
     );
+
+    if (gridOnlyMatch) {
+        const grid = cleanText(gridOnlyMatch[1]);
+        if (grid) {
+            return cleanText(`${annotationThroughGrade} - ${grid}`);
+        }
+    }
+
+    return annotationThroughGrade;
 }
 
 function buildContentOrderPageStream(pageItems = []) {
@@ -1619,7 +1661,7 @@ function evaluateAnnotationCriteria(candidate) {
     );
 
     const hasGrade =
-        /(?:^|\s)-\s*M\s*\d+(?:\.\d+)?\s*$/i
+        /(?:^|\s)-\s*M\s*\d+(?:\.\d+)?(?=\s|$)/i
             .test(annotation);
 
     const missingCriteria = [];

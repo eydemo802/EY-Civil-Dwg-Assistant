@@ -792,23 +792,36 @@ function getScopeMasterRow(result, metadata) {
     ];
 }
 
-function isPlinthBeamCuboid(result) {
+function getAutomaticPccElementType(result) {
     const shape = String(result.shape || "").trim().toUpperCase();
-    if (shape !== "CUBOID") return false;
+
+    // Automatic PCC rows apply only to Cuboid elements.
+    if (shape !== "CUBOID") return "";
 
     const elementText = [
         result.referenceElement || "",
         result.sourceText || ""
     ].join(" ");
 
-    return (
+    // Apply only to the approved element categories.
+    if (
         /\bPLINTH\s+BEAM\b/i.test(elementText) ||
-        /\bPB(?:\s*[-_]?\s*\d+)?\b/i.test(elementText)
-    );
+        /\bPB(?:\s*[-_]?\s*[A-Z0-9]+)?\b/i.test(elementText)
+    ) {
+        return "PLINTH BEAM";
+    }
+
+    if (/\bFOOTING\b/i.test(elementText)) return "FOOTING";
+    if (/\bRAFT\b/i.test(elementText)) return "RAFT";
+    if (/\bFOUNDATION\b/i.test(elementText)) return "FOUNDATION";
+    if (/\bPEDESTAL\b/i.test(elementText)) return "PEDESTAL";
+
+    return "";
 }
 
-function getPlinthBeamAdditionalScopeRow(result, metadata) {
-    if (!isPlinthBeamCuboid(result)) return null;
+function getAutomaticPccScopeRow(result, metadata) {
+    const pccElementType = getAutomaticPccElementType(result);
+    if (!pccElementType) return null;
 
     const d = getScopeDimensions(result);
     const originalLength = Number(d.length);
@@ -816,7 +829,7 @@ function getPlinthBeamAdditionalScopeRow(result, metadata) {
 
     if (!Number.isFinite(originalLength) || !Number.isFinite(originalBreadth)) {
         console.warn(
-            `PB additional row skipped because Length/Breadth is missing: ${
+            `Automatic PCC row skipped because Length/Breadth is missing for ${pccElementType}: ${
                 result.referenceElement || result.sourceText || ""
             }`
         );
@@ -824,17 +837,30 @@ function getPlinthBeamAdditionalScopeRow(result, metadata) {
     }
 
     // Scope Master dimensions are in metres.
-    // New PB row: same length, original breadth + 150 mm, fixed height/depth 75 mm.
-    const additionalLength = originalLength;
+    // For Plinth Beam, Footing, Raft, Foundation and Pedestal:
+    // Length  = original length + 150 mm
+    // Breadth = original breadth + 150 mm
+    // Height  = fixed 75 mm
+    const additionalLength = originalLength + 0.150;
     const additionalBreadth = originalBreadth + 0.150;
     const additionalHeight = 0.075;
     const count = Number(result.count) > 0 ? Number(result.count) : 1;
-    const additionalVolume = additionalLength * additionalBreadth * additionalHeight * count;
+    const additionalVolume =
+        additionalLength * additionalBreadth * additionalHeight * count;
+
+    // Recalculate shuttering for the additional PCC row using its revised
+    // dimensions. Shuttering is taken on the four vertical faces only:
+    // 2 x (Length + Breadth) x Height x Count.
+    const additionalShuttering =
+        2 *
+        (additionalLength + additionalBreadth) *
+        additionalHeight *
+        count;
 
     // Copy the normal row so all existing mappings remain unchanged.
     const row = getScopeMasterRow(result, metadata);
 
-    // Freeze concrete grade for the additional 75 mm PB PCC row only.
+    // Freeze concrete grade for the additional PCC row only.
     // Scope Master zero-based index 11 corresponds to Grade.
     row[11] = "M-7.5 PCC";
 
@@ -843,27 +869,97 @@ function getPlinthBeamAdditionalScopeRow(result, metadata) {
     row[16] = additionalBreadth;
     row[17] = "";
     row[18] = additionalHeight;
-    // PB additional PCC row uses the same top level but its own fixed 75 mm depth.
-    const pbTopLevel = Number(row[13]);
-    if (Number.isFinite(pbTopLevel)) {
-        row[12] = pbTopLevel - additionalHeight;
+
+    // The additional PCC row uses the same top level with its own fixed 75 mm depth.
+    const pccTopLevel = Number(row[13]);
+    if (Number.isFinite(pccTopLevel)) {
+        row[12] = pccTopLevel - additionalHeight;
     }
+
     row[19] = "";
 
     if (result.isDeduction) {
         row[20] = 0;
         row[21] = Math.abs(additionalVolume);
         row[22] = -Math.abs(additionalVolume);
+
+        row[23] = 0;
+        row[24] = Math.abs(additionalShuttering);
+        row[25] = -Math.abs(additionalShuttering);
     } else {
         row[20] = additionalVolume;
         row[21] = 0;
         row[22] = additionalVolume;
+
+        row[23] = additionalShuttering;
+        row[24] = 0;
+        row[25] = additionalShuttering;
     }
 
     row[35] =
         `(length=${additionalLength.toFixed(3)}, ` +
         `width=${additionalBreadth.toFixed(3)}, ` +
         `height=${additionalHeight.toFixed(3)})`;
+
+    return row;
+}
+
+function getAutomaticSurfaceDressingScopeRow(
+    result,
+    additionalPccRow
+) {
+    // A Surface Dressing row is created only when the approved PCC row exists.
+    // Start from the PCC row so Length and Breadth remain exactly the same.
+    if (!additionalPccRow) return null;
+
+    const row = [...additionalPccRow];
+    const length = Number(row[15]);
+    const breadth = Number(row[16]);
+    const count = Number(row[14]) > 0 ? Number(row[14]) : 1;
+
+    if (!Number.isFinite(length) || !Number.isFinite(breadth)) {
+        console.warn(
+            `Automatic Surface Dressing row skipped because PCC Length/Breadth is missing: ${
+                result.referenceElement || result.sourceText || ""
+            }`
+        );
+        return null;
+    }
+
+    // Grade / description for this generated row.
+    row[11] = "Surface Dressing";
+
+    // Retain the exact PCC Length and Breadth.
+    row[15] = length;
+    row[16] = breadth;
+
+    // Diameter, Height/Depth and Area Section are not applicable.
+    row[17] = "";
+    row[18] = "";
+    row[19] = "";
+
+    // Surface Dressing quantity = PCC Length x PCC Breadth x Count.
+    const surfaceDressingQuantity = length * breadth * count;
+
+    if (result.isDeduction) {
+        row[20] = 0;
+        row[21] = Math.abs(surfaceDressingQuantity);
+        row[22] = -Math.abs(surfaceDressingQuantity);
+    } else {
+        row[20] = surfaceDressingQuantity;
+        row[21] = 0;
+        row[22] = surfaceDressingQuantity;
+    }
+
+    // Surface Dressing has no shuttering quantity.
+    row[23] = 0;
+    row[24] = 0;
+    row[25] = 0;
+
+    // Show only the dimensions used for Surface Dressing.
+    row[35] =
+        `(length=${length.toFixed(3)}, ` +
+        `width=${breadth.toFixed(3)})`;
 
     return row;
 }
@@ -1235,14 +1331,41 @@ async function generateWorkbook(
             row.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFFDE9E7" } };
         }
 
-        // Additional row only for Cuboid PB / Plinth Beam elements.
-        const additionalPbRow = getPlinthBeamAdditionalScopeRow(result, metadata);
-        if (additionalPbRow) {
-            const pbRow = scopeMasterSheet.addRow(additionalPbRow);
-            pbRow.height = 22;
-            pbRow.alignment = { vertical: "middle", wrapText: true };
+        // Additional PCC row only for approved Cuboid elements:
+        // Plinth Beam/PB, Footing, Raft, Foundation and Pedestal.
+        const additionalPccRow = getAutomaticPccScopeRow(result, metadata);
+        if (additionalPccRow) {
+            const pccRow = scopeMasterSheet.addRow(additionalPccRow);
+            pccRow.height = 22;
+            pccRow.alignment = { vertical: "middle", wrapText: true };
             if (result.isDeduction) {
-                pbRow.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFFDE9E7" } };
+                pccRow.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFFDE9E7" } };
+            }
+
+            // Surface Dressing row is generated only for the same approved
+            // elements that successfully received an automatic PCC row.
+            // It reuses the exact PCC Length and Breadth.
+            const surfaceDressingRow =
+                getAutomaticSurfaceDressingScopeRow(
+                    result,
+                    additionalPccRow
+                );
+
+            if (surfaceDressingRow) {
+                const dressingRow =
+                    scopeMasterSheet.addRow(surfaceDressingRow);
+                dressingRow.height = 22;
+                dressingRow.alignment = {
+                    vertical: "middle",
+                    wrapText: true
+                };
+                if (result.isDeduction) {
+                    dressingRow.fill = {
+                        type: "pattern",
+                        pattern: "solid",
+                        fgColor: { argb: "FFFDE9E7" }
+                    };
+                }
             }
         }
     });
